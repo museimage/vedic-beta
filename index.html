@@ -2564,7 +2564,9 @@ function switchTab(id){
   const ids=['today','chart','numerology','ayurveda','yoga','journal','chat','karma','blueprint'];
   document.querySelectorAll('.tab-item').forEach((t,i)=>t.classList.toggle('active',ids[i]===id));
   document.querySelectorAll('.tc').forEach(c=>c.classList.remove('active'));
-  document.getElementById('tc-'+id).classList.add('active');
+  const targetTc = document.getElementById('tc-'+id);
+  if (targetTc) targetTc.classList.add('active');
+  if (typeof saveActiveSession === 'function') saveActiveSession(id);
   if(id==='journal') updateJournalTime();
   if(id==='yoga') generateTodayYoga();
   if(id==='journal'){ loadJournalEntries(); if(SB_CONFIGURED) sbLoadNotes(); }
@@ -6176,12 +6178,95 @@ const VEPH_CRYPTO = (() => {
   return { encrypt, decrypt, encryptObj, decryptObj };
 })();
 
-/* ── Session key store (in memory only, cleared on page close) ── */
+/* ── Session key store (tab-scoped via sessionStorage, cleared on tab close) ── */
 let _sessionKey = ''; // the user's password for this session
+let _activeTabId = 'today';
 
-function setSessionKey(pw) { _sessionKey = pw; }
+function setSessionKey(pw) {
+  _sessionKey = pw;
+  saveActiveSession();
+}
 function getSessionKey()    { return _sessionKey; }
-function clearSessionKey()  { _sessionKey = ''; }
+function clearSessionKey()  {
+  _sessionKey = '';
+  try { sessionStorage.removeItem('vedic_active_session'); } catch(e){}
+}
+
+function saveActiveSession(tabId) {
+  if (tabId) _activeTabId = tabId;
+  if (!userData || !userData.email) return;
+  try {
+    const payload = {
+      inMain: true,
+      activeTab: _activeTabId || 'today',
+      sessionKey: _sessionKey || '',
+      userData: {
+        name:        userData.name || '旅人',
+        email:       userData.email,
+        birth_date:  userData.birth_date  || userChartData?.birth_date  || '',
+        birth_time:  userData.birth_time  || userChartData?.birth_time  || '',
+        birth_place: userData.birth_place || userChartData?.birth_place || '台北市',
+      },
+      userChartData: {
+        name:          userChartData?.name          || userData.name || '旅人',
+        birth_date:    userChartData?.birth_date    || userData.birth_date || '',
+        birth_time:    userChartData?.birth_time    || userData.birth_time || '',
+        birth_place:   userChartData?.birth_place   || userData.birth_place || '台北市',
+        asc_sign:      userChartData?.asc_sign      || '',
+        extra_context: userChartData?.extra_context || '',
+      }
+    };
+    sessionStorage.setItem('vedic_active_session', JSON.stringify(payload));
+  } catch(e){}
+}
+
+function restoreActiveSession() {
+  try {
+    const raw = sessionStorage.getItem('vedic_active_session');
+    if (!raw) return false;
+    const saved = JSON.parse(raw);
+    if (!saved || !saved.inMain || !saved.userData || !saved.userData.email) return false;
+
+    _sessionKey = saved.sessionKey || '';
+    _activeTabId = saved.activeTab || 'today';
+    userData = { ...saved.userData };
+    userChartData = { ...saved.userChartData, planets: null };
+
+    const setV = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
+    setV('birth-date',  userChartData.birth_date);
+    setV('birth-time',  userChartData.birth_time);
+    setV('birth-place', userChartData.birth_place);
+    setV('user-name',   userData.name);
+    setV('user-email',  userData.email);
+    setV('pd-name',     userData.name);
+    setV('pd-date',     userChartData.birth_date);
+    setV('pd-time',     userChartData.birth_time);
+    setV('pd-place',    userChartData.birth_place);
+
+    if (typeof window.setupApp === 'function') window.setupApp();
+    goTo('s-main');
+    if (_activeTabId && _activeTabId !== 'today') {
+      switchTab(_activeTabId);
+    }
+    return true;
+  } catch(e) {
+    console.warn('[居心地] Session restore failed:', e.message);
+    return false;
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  // Hook setupApp so entering the app always persists the current tab session
+  const _prevSetup = window.setupApp;
+  if (typeof _prevSetup === 'function') {
+    window.setupApp = function() {
+      _prevSetup();
+      saveActiveSession();
+    };
+  }
+  // Restore session after all DOMContentLoaded listeners attach
+  setTimeout(restoreActiveSession, 0);
+});
 
 /* ── Encrypt user chart data before saving to Supabase ── */
 async function encryptUserData(dataObj, password) {
